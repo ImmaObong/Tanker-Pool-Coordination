@@ -273,10 +273,8 @@
 
 ;; @desc (private) Checks if all participants have funded. If so, updates pool status.
 (define-private (check-and-update-funded-status (pool-id uint))
-  (let
-    (
-      (pool (unwrap! (map-get? pools pool-id) (panic "Pool not found")))
-    )
+  (match (map-get? pools pool-id)
+    pool
     (if (is-eq (get num-funded pool) (get num-participants pool))
       (begin
         (map-set pools pool-id (merge pool { status: POOL_STATUS_FUNDED }))
@@ -284,28 +282,31 @@
       )
       (ok false)
     )
+    (err ERR_POOL_NOT_FOUND)
   )
 )
 
 ;; @desc (private) Checks if all participants have confirmed delivery. If so, pays the provider.
 (define-private (check-and-release-payment (pool-id uint))
-  (let
-    (
-      (pool (unwrap! (map-get? pools pool-id) (panic "Pool not found")))
-    )
+  (match (map-get? pools pool-id)
+    pool
     (if (is-eq (get num-confirmed pool) (get num-participants pool))
-      (let
-        (
-          (provider (unwrap! (get logistics-provider pool) (panic "Provider not found")))
-          (total-cost (get total-cost pool))
+      (match (get logistics-provider pool)
+        provider
+        (let
+          (
+            (total-cost (get total-cost pool))
+          )
+          (try! (as-contract (stx-transfer? total-cost (as-contract tx-sender) provider)))
+          (map-set pools pool-id (merge pool { status: POOL_STATUS_PAID }))
+          (print { action: "release-payment", pool-id: pool-id, provider: provider, amount: total-cost })
+          (ok true)
         )
-        (try! (as-contract (stx-transfer? total-cost (as-contract tx-sender) provider)))
-        (map-set pools pool-id (merge pool { status: POOL_STATUS_PAID }))
-        (print { action: "release-payment", pool-id: pool-id, provider: provider, amount: total-cost })
-        (ok true)
+        (err ERR_NOT_LOGISTICS_PROVIDER)
       )
       (ok false)
     )
+    (err ERR_POOL_NOT_FOUND)
   )
 )
 
