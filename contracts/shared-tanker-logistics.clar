@@ -20,6 +20,8 @@
 (define-constant ERR_NOT_LOGISTICS_PROVIDER (err u108))
 (define-constant ERR_PAYMENT_NOT_READY (err u109))
 (define-constant ERR_INVALID_POOL_STATUS (err u110))
+(define-constant ERR_ALREADY_FUNDED (err u111))
+(define-constant ERR_TRANSFER_FAILED (err u112))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;;;;;;;;;;;; Data Storage ;;;;;;;;;;;;;
@@ -108,12 +110,12 @@
         (pool (unwrap-panic pool-option))
       )
       (asserts! (is-eq (get status pool) POOL_STATUS_OPEN) ERR_POOL_LOCKED)
+      (asserts! (is-none (map-get? participant-info tx-sender)) ERR_ALREADY_IN_POOL)
+
       (let
         (
-          (participant-key { pool-id: pool-id, tx-sender: tx-sender })
           (new-committed-liters (+ (get current-liters-committed pool) amount-liters))
         )
-        (asserts! (is-none (map-get? participant-info tx-sender)) ERR_ALREADY_IN_POOL)
         (asserts! (<= new-committed-liters (get total-liters-capacity pool)) ERR_INSUFFICIENT_CAPACITY)
 
         (map-set participant-info tx-sender
@@ -162,6 +164,8 @@
         (pool (unwrap-panic pool-option))
       )
       (asserts! (is-eq (get status pool) POOL_STATUS_OPEN) ERR_POOL_LOCKED)
+      (asserts! (> (get num-participants pool) u0) ERR_INSUFFICIENT_CAPACITY)
+
       (map-set pools pool-id
         (merge pool
           {
@@ -191,17 +195,19 @@
         (pool (unwrap-panic pool-option))
       )
       (asserts! (is-eq (get status pool) POOL_STATUS_LOCKED) ERR_POOL_NOT_LOCKED)
+
       (let
         (
           (participant-option (map-get? participant-info tx-sender))
         )
         (asserts! (is-some participant-option) ERR_NOT_IN_POOL)
+
         (let
           (
             (participant (unwrap-panic participant-option))
           )
           (asserts! (is-eq (get pool-id participant) pool-id) ERR_NOT_IN_POOL)
-          (asserts! (not (get funded participant)) ERR_POOL_LOCKED)
+          (asserts! (not (get funded participant)) ERR_ALREADY_FUNDED)
 
           (let
             (
@@ -209,15 +215,14 @@
             )
             (try! (stx-transfer? cost-share tx-sender (as-contract tx-sender)))
             (map-set participant-info tx-sender (merge participant { funded: true }))
+
             (let
               (
                 (updated-pool (merge pool { num-funded: (+ (get num-funded pool) u1) }))
               )
               (map-set pools pool-id updated-pool)
-              (match (check-and-update-funded-status pool-id)
-                success (print { action: "fund-share", pool-id: pool-id, station: tx-sender, amount: cost-share })
-                error (print { action: "fund-share-error", pool-id: pool-id, station: tx-sender })
-              )
+              (try! (check-and-update-funded-status pool-id))
+              (print { action: "fund-share", pool-id: pool-id, station: tx-sender, amount: cost-share })
               (ok true)
             )
           )
@@ -240,12 +245,14 @@
       (
         (pool (unwrap-panic pool-option))
       )
-      (asserts! (is-eq (get status pool) POOL_STATUS_FUNDED) ERR_POOL_NOT_LOCKED)
+      (asserts! (is-eq (get status pool) POOL_STATUS_FUNDED) ERR_INVALID_POOL_STATUS)
+
       (let
         (
           (participant-option (map-get? participant-info tx-sender))
         )
         (asserts! (is-some participant-option) ERR_NOT_IN_POOL)
+
         (let
           (
             (participant (unwrap-panic participant-option))
@@ -254,15 +261,14 @@
           (asserts! (not (get confirmed-delivery participant)) ERR_DELIVERY_ALREADY_CONFIRMED)
 
           (map-set participant-info tx-sender (merge participant { confirmed-delivery: true }))
+
           (let
             (
               (updated-pool (merge pool { num-confirmed: (+ (get num-confirmed pool) u1) }))
             )
             (map-set pools pool-id updated-pool)
-            (match (check-and-release-payment pool-id)
-              success (print { action: "confirm-delivery", pool-id: pool-id, station: tx-sender })
-              error (print { action: "confirm-delivery-error", pool-id: pool-id, station: tx-sender })
-            )
+            (try! (check-and-release-payment pool-id))
+            (print { action: "confirm-delivery", pool-id: pool-id, station: tx-sender })
             (ok true)
           )
         )
@@ -282,35 +288,44 @@
     (if (is-eq (get num-funded pool) (get num-participants pool))
       (begin
         (map-set pools pool-id (merge pool { status: POOL_STATUS_FUNDED }))
+        (print { action: "pool-fully-funded", pool-id: pool-id })
         (ok true)
       )
       (ok false)
     )
-    (err ERR_POOL_NOT_FOUND)
+    ERR_POOL_NOT_FOUND
   )
 )
 
 ;; @desc (private) Checks if all participants have confirmed delivery. If so, pays the provider.
 (define-private (check-and-release-payment (pool-id uint))
-  (match (map-get? pools pool-id)
-    pool
-    (if (is-eq (get num-confirmed pool) (get num-participants pool))
-      (match (get logistics-provider pool)
-        provider
-        (let
-          (
-            (total-cost (get total-cost pool))
-          )
-          (try! (as-contract (stx-transfer? total-cost (as-contract tx-sender) provider)))
-          (map-set pools pool-id (merge pool { status: POOL_STATUS_PAID }))
-          (print { action: "release-payment", pool-id: pool-id, provider: provider, amount: total-cost })
-          (ok true)
-        )
-        (err ERR_NOT_LOGISTICS_PROVIDER)
-      )
-      (ok false)
+  (let
+    (
+      (pool-option (map-get? pools pool-id))
     )
-    (err ERR_POOL_NOT_FOUND)
+    (asserts! (is-some pool-option) ERR_POOL_NOT_FOUND)
+    (let
+      (
+        (pool (unwrap-panic pool-option))
+      )
+      (if (is-eq (get num-confirmed pool) (get num-participants pool))
+        (match (get logistics-provider pool)
+          provider
+          (let
+            (
+              (total-cost (get total-cost pool))
+              (transfer-result (as-contract (stx-transfer? total-cost tx-sender provider)))
+            )
+            (asserts! (is-ok transfer-result) ERR_TRANSFER_FAILED)
+            (map-set pools pool-id (merge pool { status: POOL_STATUS_PAID }))
+            (print { action: "release-payment", pool-id: pool-id, provider: provider, amount: total-cost })
+            (ok true)
+          )
+          ERR_NOT_LOGISTICS_PROVIDER
+        )
+        (ok false)
+      )
+    )
   )
 )
 
