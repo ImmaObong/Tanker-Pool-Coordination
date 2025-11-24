@@ -26,11 +26,11 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ;; Pool status enumeration values
-(define-constant POOL_STATUS_OPEN (string-ascii 16 "Open"))
-(define-constant POOL_STATUS_LOCKED (string-ascii 16 "Locked"))
-(define-constant POOL_STATUS_FUNDED (string-ascii 16 "Funded"))
-(define-constant POOL_STATUS_DELIVERED (string-ascii 16 "Delivered"))
-(define-constant POOL_STATUS_PAID (string-ascii 16 "Paid"))
+(define-constant POOL_STATUS_OPEN "Open")
+(define-constant POOL_STATUS_LOCKED "Locked")
+(define-constant POOL_STATUS_FUNDED "Funded")
+(define-constant POOL_STATUS_DELIVERED "Delivered")
+(define-constant POOL_STATUS_PAID "Paid")
 
 ;; Participant information structure
 (define-map participant-info principal
